@@ -489,9 +489,9 @@ generateSubscribeSalt() {
 startSubscribeContainer() {
     local displayAddress="$1"
     local containerName="v2ray-agent-docker-subscribe"
-    local nginxImage="nginx:alpine"
+    local caddyImage="caddy:alpine"
     local activePort="${persistedSubscribePort:-${resolvedSubscribePort}}"
-    local nginxConfig="${dataDir%/}/subscribe-nginx.conf"
+    local caddyConfig="${dataDir%/}/subscribe-Caddyfile"
 
     if [[ -z "${activePort}" ]]; then
         parsePort ""
@@ -500,22 +500,27 @@ startSubscribeContainer() {
     fi
 
     mkdir -p "${dataDir%/}/subscribe/default" "${dataDir%/}/subscribe/clashMeta" "${dataDir%/}/subscribe/clashMetaProfiles"
-    cat >"${nginxConfig}" <<'EOF'
-server {
-    listen 80;
-    server_name _;
-    root /usr/share/nginx/html;
-    location ~ ^/s/(default|clashMeta|clashMetaProfiles)/(.*) {
-        default_type 'text/plain; charset=utf-8';
-        alias /usr/share/nginx/html/subscribe/$1/$2;
-    }
-    location / {
-        return 404;
-    }
+    cat >"${caddyConfig}" <<'EOF'
+{
+	auto_https off
+	admin off
+}
+
+:80 {
+	@subscribe path_regexp sub ^/s/(default|clashMeta|clashMetaProfiles)/(.*)$
+	handle @subscribe {
+		header Content-Type "text/plain; charset=utf-8"
+		uri strip_prefix /s
+		root * /srv/subscribe
+		file_server
+	}
+	handle {
+		respond 404
+	}
 }
 EOF
 
-    docker pull "${nginxImage}" >/dev/null 2>&1 || true
+    docker pull "${caddyImage}" >/dev/null 2>&1 || true
     if docker ps -a --filter "name=^/${containerName}$" --format '{{.Names}}' | grep -q "^${containerName}$"; then
         docker rm -f "${containerName}" >/dev/null 2>&1 || true
     fi
@@ -523,9 +528,9 @@ EOF
         --name "${containerName}" \
         --restart unless-stopped \
         -p "${activePort}:80" \
-        -v "${dataDir%/}:/usr/share/nginx/html:ro" \
-        -v "${nginxConfig}:/etc/nginx/conf.d/default.conf:ro" \
-        "${nginxImage}" >/dev/null; then
+        -v "${dataDir%/}:/srv:ro" \
+        -v "${caddyConfig}:/etc/caddy/Caddyfile:ro" \
+        "${caddyImage}" >/dev/null; then
         echoContent "red" "启动订阅访问容器失败"
         exit 1
     fi
@@ -1616,7 +1621,7 @@ promptExistingInstallAction() {
     echoContent "skyBlue" ""
     echoContent green "作者：mack-a"
     echoContent green "当前版本：v0.0.1"
-    echoContent green "Github：https://github.com/mack-a/v2ray-agent"
+    echoContent green "Github：https://github.com/tobby888/v2ray-agent"
     echoContent green "描述：八合一docker版"
     if [[ ${hasConfig} -ne 0 && ${hasContainer} -ne 0 ]]; then
         echoContent "skyBlue" "─── 未检测到现有 Docker Reality 安装 ─────────────────────"
