@@ -79,7 +79,7 @@ checkSystem() {
         installType='apk add'
         upgrade="apk update"
         removeType='apk del'
-        nginxConfigPath=/etc/nginx/http.d/
+        caddyConfigPath=/etc/caddy/conf.d/
     elif { [[ -f "/etc/issue" ]] && grep -qi "debian" /etc/issue; } || { [[ -f "/proc/version" ]] && grep -qi "debian" /proc/version; } || { [[ -f "/etc/os-release" ]] && grep -qE '^ID="?debian"?$' /etc/os-release; }; then
         release="debian"
         installType='apt -y install'
@@ -203,7 +203,7 @@ initVar() {
     singBoxVLESSWSPort=
     singBoxVMessHTTPUpgradePort=
 
-    # nginx订阅端口
+    # caddy订阅端口
     subscribePort=
 
     subscribeType=
@@ -279,9 +279,9 @@ initVar() {
     # 	BTPanelStatus=
     # Pagoda domain name
     btDomain=
-    # nginx configuration file path
-    nginxConfigPath=/etc/nginx/conf.d/
-    nginxStaticPath=/usr/share/nginx/html/
+    # caddy configuration file path
+    caddyConfigPath=/etc/caddy/conf.d/
+    caddyStaticPath=/usr/share/caddy/html/
 
     # Is it a preview version?
     prereleaseStatus=false
@@ -334,8 +334,8 @@ initVar() {
     # isPortOpen=
     # Wildcard domain name status
     # wildcardDomainStatus=
-    # Port checked by nginx
-    #nginxIPort=
+    # Port checked by caddy
+    #caddyIPort=
 
     # wget show progress
     wgetShowProgressStatus=
@@ -375,7 +375,7 @@ normalizeXrayInstallSelection() {
     printf ',%s\n' "${normalized}"
 }
 
-xraySelectionNeedsNginx() {
+xraySelectionNeedsCaddy() {
     [[ "${1:-}" =~ ,(0|1|3|4|5), ]]
 }
 
@@ -616,23 +616,31 @@ readCustomPort() {
     fi
 }
 
-# 读取nginx订阅端口
-readNginxSubscribe() {
+# Read caddy subscription port
+readCaddySubscribe() {
     subscribePort=
     subscribeType=https
     subscribeDomain=
-    local subscribeConfig="${nginxConfigPath}subscribe.conf"
+    local subscribeConfig="${caddyConfigPath}subscribe.caddy"
     [[ -f "${subscribeConfig}" ]] || return 0
     grep -q "sing-box" "${subscribeConfig}" || return 0
-    subscribePort=$(awk 'BEGIN { RS=";" } { gsub(/#[^\n]*/, ""); for (i=1; i<NF; i++) if ($i == "listen") {
-        port=$(i+1); sub(/^.*:/, "", port); if (port ~ /^[0-9]+$/) { print port; exit }
-    }}' "${subscribeConfig}")
-    subscribeDomain=$(awk 'BEGIN { RS=";" } { for (i=1; i<NF; i++) if ($i == "server_name") { print $(i+1); exit }}' "${subscribeConfig}")
+    local siteHeader
+    siteHeader=$(awk '/^https?:\/\// { print $1; exit }' "${subscribeConfig}")
+    [[ -n "${siteHeader}" ]] || return 0
+    if [[ "${siteHeader}" == http://* ]]; then
+        subscribeType=http
+    else
+        subscribeType=https
+    fi
+    local addr="${siteHeader#*://}"
+    subscribePort="${addr##*:}"
+    if ! [[ "${subscribePort}" =~ ^[0-9]+$ ]]; then
+        subscribePort=
+    fi
+    subscribeDomain="${addr%:*}"
     if [[ -n "${currentHost}" && -n "${subscribeDomain}" && "${subscribeDomain}" != "${currentHost}" ]]; then
         subscribePort=
         subscribeType=
-    elif ! grep -Eq '(^|[;[:space:]])listen[^;]*[[:space:]]ssl([;[:space:]]|$)' "${subscribeConfig}"; then
-        subscribeType=http
     fi
 }
 
@@ -853,7 +861,7 @@ readInstallProtocolType() {
             currentInstallProtocolType="${currentInstallProtocolType}11,"
             if [[ "${coreInstallType}" == "2" ]]; then
                 frontingType=11_VMess_HTTPUpgrade_inbounds
-                singBoxVMessHTTPUpgradePort=$(grep 'listen' "${nginxConfigPath}sing_box_VMess_HTTPUpgrade.conf" 2>/dev/null | awk '{print $2}')
+                singBoxVMessHTTPUpgradePort=$(awk '/^https?:\/\// { addr=$1; sub(/^https?:\/\//, "", addr); sub(/^.*:/, "", addr); if (addr ~ /^[0-9]+$/) { print addr; exit } }' "${caddyConfigPath}sing_box_VMess_HTTPUpgrade.caddy" 2>/dev/null)
             fi
         fi
         if echo "${row}" | grep -q socks5_inbounds; then
@@ -910,14 +918,14 @@ checkBTPanel() {
                         ln -s "/www/server/panel/vhost/cert/${btDomain}/privkey.pem" "/etc/v2ray-agent/tls/${btDomain}.key"
                     fi
 
-                    nginxStaticPath="/www/wwwroot/${btDomain}/html/"
+                    caddyStaticPath="/www/wwwroot/${btDomain}/html/"
 
                     mkdir -p "/www/wwwroot/${btDomain}/html/"
 
                     if [[ -f "/www/wwwroot/${btDomain}/.user.ini" ]]; then
                         chattr -i "/www/wwwroot/${btDomain}/.user.ini"
                     fi
-                    nginxConfigPath="/www/server/panel/vhost/nginx/"
+                    caddyConfigPath="/etc/caddy/conf.d/"
                 fi
             else
                 echoContent red " ---> Wrong selection, please select again"
@@ -953,7 +961,7 @@ check1Panel() {
                         ln -s "/opt/1panel/apps/openresty/openresty/www/sites/${btDomain}/ssl/privkey.pem" "/etc/v2ray-agent/tls/${btDomain}.key"
                     fi
 
-                    nginxStaticPath="/opt/1panel/apps/openresty/openresty/www/sites/${btDomain}/index/"
+                    caddyStaticPath="/opt/1panel/apps/openresty/openresty/www/sites/${btDomain}/index/"
                 fi
             else
                 echoContent red " ---> Wrong selection, please select again"
@@ -1199,8 +1207,7 @@ readConfigHostPathUUID() {
         if [[ -n "${frontingType}" ]]; then
             currentHost=$(jq -r .inbounds[0].tls.server_name ${configPath}${frontingType}.json)
             if echo ${currentInstallProtocolType} | grep -q ",11," && [[ "${currentHost}" == "null" ]]; then
-                currentHost=$(grep 'server_name' "${nginxConfigPath}sing_box_VMess_HTTPUpgrade.conf" 2>/dev/null | awk '{print $2}')
-                currentHost=${currentHost//;/}
+                currentHost=$(awk '/^https?:\/\// { addr=$1; sub(/^https?:\/\//, "", addr); sub(/:[0-9]+$/, "", addr); print addr; exit }' "${caddyConfigPath}sing_box_VMess_HTTPUpgrade.caddy" 2>/dev/null)
             fi
             currentUUID=$(jq -r .inbounds[0].users[0].uuid ${configPath}${frontingType}.json)
             currentClients=$(jq -r .inbounds[0].users ${configPath}${frontingType}.json)
@@ -1242,10 +1249,10 @@ readConfigHostPathUUID() {
                 if [[ "${dest}" == "31302" || "${dest}" == "31304" ]]; then
                     # checkBTPanel
                     # check1Panel
-                    if [[ -f "${nginxConfigPath}alone.conf" ]] && grep -q "trojangrpc {" "${nginxConfigPath}alone.conf"; then
-                        currentPath=$(grep "trojangrpc {" "${nginxConfigPath}alone.conf" 2>/dev/null | awk -F "[/]" '{print $2}' | awk -F "[t][r][o][j][a][n]" '{print $1}')
-                    elif [[ -f "${nginxConfigPath}alone.conf" ]] && grep -q "grpc {" "${nginxConfigPath}alone.conf"; then
-                        currentPath=$(grep "grpc {" "${nginxConfigPath}alone.conf" 2>/dev/null | head -1 | awk -F "[/]" '{print $2}' | awk -F "[g][r][p][c]" '{print $1}')
+                    if [[ -f "${caddyConfigPath}alone.caddy" ]] && grep -q "trojangrpc\* {" "${caddyConfigPath}alone.caddy"; then
+                        currentPath=$(grep "trojangrpc\* {" "${caddyConfigPath}alone.caddy" 2>/dev/null | awk -F "[/]" '{print $2}' | awk -F "[t][r][o][j][a][n]" '{print $1}')
+                    elif [[ -f "${caddyConfigPath}alone.caddy" ]] && grep -q "grpc\* {" "${caddyConfigPath}alone.caddy"; then
+                        currentPath=$(grep "grpc\* {" "${caddyConfigPath}alone.caddy" 2>/dev/null | head -1 | awk -F "[/]" '{print $2}' | awk -F "[g][r][p][c]" '{print $1}')
                     fi
                 fi
             fi
@@ -1448,7 +1455,8 @@ mkdirTools() {
 
     mkdir -p /etc/v2ray-agent/sing-box/conf/config
 
-    mkdir -p /usr/share/nginx/html/
+    mkdir -p /etc/caddy/conf.d/
+    mkdir -p /usr/share/caddy/html/
 }
 # 检测root
 checkRoot() {
@@ -1581,30 +1589,15 @@ installTools() {
         fi
     fi
 
-    # 检测nginx版本，并提供是否卸载的选项
+    # Detect caddy
     if echo "${selectCustomInstallType}" | grep -qwE ",7,|,8,|,7,8,|,12,|,7,12,"; then
-        echoContent green " ---> Detected services that do not depend on Nginx, skip installation"
+        echoContent green " ---> Detected services that do not depend on Caddy, skip installation"
     else
-        if ! command -v nginx >/dev/null 2>&1; then
-            echoContent green " ---> Install nginx"
-            installNginxTools || return 1
+        if ! command -v caddy >/dev/null 2>&1; then
+            echoContent green " ---> Install Caddy"
+            installCaddyTools || return 1
         else
-            local nginxMajor nginxMinor
-            nginxVersion=$(nginx -v 2>&1) || nginxVersion=
-            read -r nginxMajor nginxMinor < <(printf '%s\n' "${nginxVersion}" | sed -nE 's@^.*nginx/([0-9]+)\.([0-9]+).*@\1 \2@p')
-            if ! [[ "${nginxMajor}" =~ ^[0-9]+$ && "${nginxMinor}" =~ ^[0-9]+$ ]]; then
-                echoContent yellow " ---> Unable to read Nginx version reliably; skipping version-based reinstallation"
-            elif (( nginxMajor < 1 || (nginxMajor == 1 && nginxMinor < 14) )); then
-                read -r -p "Read that the current Nginx version does not support gRPC, which will cause the installation to fail. Do you want to uninstall Nginx and reinstall it? [y/n]:" unInstallNginxStatus
-                if [[ "${unInstallNginxStatus}" == "y" ]]; then
-                    ${removeType} nginx >/dev/null 2>&1
-                    echoContent yellow " ---> nginx uninstall completed"
-                    echoContent green " ---> Install nginx"
-                    installNginxTools >/dev/null 2>&1 || return 1
-                else
-                    exit 0
-                fi
-            fi
+            ensureCaddyConfig
         fi
     fi
 
@@ -1626,7 +1619,7 @@ installTools() {
     #        fi
     #    fi
 
-    # Detect nginx version and provide the option of uninstalling it
+    # Detect caddy version
 
     if [[ "${selectCustomInstallType}" == "7" ]]; then
         echoContent green " ---> Detected services that do not depend on certificates, skip installation"
@@ -1659,55 +1652,112 @@ bootStartup() {
         systemctl enable "${serviceName}"
     fi
 }
-# Install Nginx
-installNginxTools() {
+# Ensure Caddy main config and service permissions
+ensureCaddyConfig() {
+    mkdir -p /etc/caddy "${caddyConfigPath}" >/dev/null 2>&1
+    if [[ ! -f /etc/caddy/Caddyfile ]] || ! grep -q "import /etc/caddy/conf.d/\*.caddy" /etc/caddy/Caddyfile 2>/dev/null; then
+        cat <<'EOF' >/etc/caddy/Caddyfile
+{
+	auto_https off
+	admin off
+	servers {
+		protocols h1 h2 h2c
+	}
+}
 
-    if [[ "${release}" == "debian" ]]; then
-        sudo apt install gnupg2 ca-certificates lsb-release -y >/dev/null 2>&1
-        echo "deb http://nginx.org/packages/mainline/debian $(lsb_release -cs) nginx" | sudo tee /etc/apt/sources.list.d/nginx.list >/dev/null 2>&1
-        echo -e "Package: *\nPin: origin nginx.org\nPin: release o=nginx\nPin-Priority: 900\n" | sudo tee /etc/apt/preferences.d/99nginx >/dev/null 2>&1
-        curl -o /tmp/nginx_signing.key https://nginx.org/keys/nginx_signing.key >/dev/null 2>&1
-        # gpg --dry-run --quiet --import --import-options import-show /tmp/nginx_signing.key
-        sudo mv /tmp/nginx_signing.key /etc/apt/trusted.gpg.d/nginx_signing.asc
-        sudo apt update >/dev/null 2>&1
-
-    elif [[ "${release}" == "ubuntu" ]]; then
-        sudo apt install gnupg2 ca-certificates lsb-release -y >/dev/null 2>&1
-        echo "deb http://nginx.org/packages/mainline/ubuntu $(lsb_release -cs) nginx" | sudo tee /etc/apt/sources.list.d/nginx.list >/dev/null 2>&1
-        echo -e "Package: *\nPin: origin nginx.org\nPin: release o=nginx\nPin-Priority: 900\n" | sudo tee /etc/apt/preferences.d/99nginx >/dev/null 2>&1
-        curl -o /tmp/nginx_signing.key https://nginx.org/keys/nginx_signing.key >/dev/null 2>&1
-        # gpg --dry-run --quiet --import --import-options import-show /tmp/nginx_signing.key
-        sudo mv /tmp/nginx_signing.key /etc/apt/trusted.gpg.d/nginx_signing.asc
-        sudo apt update >/dev/null 2>&1
-
-    elif [[ "${release}" == "centos" ]]; then
-        ${installType} yum-utils >/dev/null 2>&1
-        cat <<EOF >/etc/yum.repos.d/nginx.repo
-[nginx-stable]
-name=nginx stable repo
-baseurl=http://nginx.org/packages/centos/\$releasever/\$basearch/
-gpgcheck=1
-enabled=1
-gpgkey=https://nginx.org/keys/nginx_signing.key
-module_hotfixes=true
-
-[nginx-mainline]
-name=nginx mainline repo
-baseurl=http://nginx.org/packages/mainline/centos/\$releasever/\$basearch/
-gpgcheck=1
-enabled=0
-gpgkey=https://nginx.org/keys/nginx_signing.key
-module_hotfixes=true
+import /etc/caddy/conf.d/*.caddy
 EOF
-        sudo yum-config-manager --enable nginx-mainline >/dev/null 2>&1
-    elif [[ "${release}" == "alpine" ]]; then
-        rm "${nginxConfigPath}default.conf"
     fi
-    if ! ${installType} nginx >/dev/null 2>&1; then
-        echoContent red " ---> Nginx installation failed"
+    if [[ "${release}" != "alpine" ]] && command -v systemctl >/dev/null 2>&1; then
+        mkdir -p /etc/systemd/system/caddy.service.d >/dev/null 2>&1
+        cat <<'EOF' >/etc/systemd/system/caddy.service.d/v2ray-agent.conf
+[Service]
+User=root
+Group=root
+EOF
+        systemctl daemon-reload >/dev/null 2>&1
+    elif [[ "${release}" == "alpine" ]] && [[ -f /etc/conf.d/caddy ]]; then
+        if grep -q '^command_user=' /etc/conf.d/caddy; then
+            sed -i 's/^command_user=.*/command_user="root:root"/' /etc/conf.d/caddy
+        else
+            echo 'command_user="root:root"' >>/etc/conf.d/caddy
+        fi
+    fi
+}
+
+# Install Caddy
+installCaddyTools() {
+    local caddyInstallOK=false
+    if [[ "${release}" == "debian" || "${release}" == "ubuntu" ]]; then
+        sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https curl gnupg2 >/dev/null 2>&1
+        curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg >/dev/null 2>&1
+        curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null 2>&1
+        chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list >/dev/null 2>&1
+        sudo apt update >/dev/null 2>&1
+        if ${installType} caddy >/dev/null 2>&1; then
+            caddyInstallOK=true
+        fi
+    elif [[ "${release}" == "centos" ]]; then
+        if command -v dnf >/dev/null 2>&1; then
+            dnf install -y 'dnf-command(copr)' >/dev/null 2>&1
+            dnf copr enable -y @caddy/caddy >/dev/null 2>&1
+            if dnf install -y caddy >/dev/null 2>&1; then
+                caddyInstallOK=true
+            fi
+        else
+            ${installType} yum-plugin-copr >/dev/null 2>&1
+            yum copr enable -y @caddy/caddy >/dev/null 2>&1
+            if ${installType} caddy >/dev/null 2>&1; then
+                caddyInstallOK=true
+            fi
+        fi
+    elif [[ "${release}" == "alpine" ]]; then
+        if ${installType} caddy caddy-openrc >/dev/null 2>&1; then
+            caddyInstallOK=true
+        fi
+    fi
+
+    if [[ "${caddyInstallOK}" != "true" ]] && ! command -v caddy >/dev/null 2>&1; then
+        local caddyArch="amd64"
+        if [[ "${cpuVendor}" == "arm" ]]; then
+            caddyArch="arm64"
+        fi
+        if curl -fsSL "https://caddyserver.com/api/download?os=linux&arch=${caddyArch}" -o /usr/bin/caddy >/dev/null 2>&1; then
+            chmod +x /usr/bin/caddy
+            caddyInstallOK=true
+        fi
+    fi
+
+    if [[ "${caddyInstallOK}" != "true" ]] || ! command -v caddy >/dev/null 2>&1; then
+        echoContent red " ---> Caddy installation failed"
         return 1
     fi
-    bootStartup nginx || return 1
+
+    if [[ "${release}" != "alpine" ]] && [[ ! -f /lib/systemd/system/caddy.service && ! -f /usr/lib/systemd/system/caddy.service && ! -f /etc/systemd/system/caddy.service ]]; then
+        cat <<'EOF' >/etc/systemd/system/caddy.service
+[Unit]
+Description=Caddy
+Documentation=https://caddyserver.com/docs/
+After=network.target network-online.target
+Requires=network-online.target
+
+[Service]
+Type=notify
+User=root
+Group=root
+ExecStart=/usr/bin/caddy run --environ --config /etc/caddy/Caddyfile
+ExecReload=/usr/bin/caddy reload --config /etc/caddy/Caddyfile --force
+TimeoutStopSec=5s
+LimitNOFILE=1048576
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    fi
+
+    ensureCaddyConfig
+    bootStartup caddy || return 1
 }
 
 # Install warp
@@ -1799,45 +1849,35 @@ checkPortOpen() {
 
     if [[ -z "${btDomain}" ]]; then
 
-        if ! handleNginx stop; then
-            echoContent red " ---> Failed to stop Nginx, aborting port check"
+        if ! handleCaddy stop; then
+            echoContent red " ---> Failed to stop Caddy, aborting port check"
             return 1
         fi
-    #Initialize nginx configuration
-        touch ${nginxConfigPath}checkPortOpen.conf
-        local listenIPv6PortConfig=
-
-        if [[ -n $(curl -s -6 -m 4 http://www.cloudflare.com/cdn-cgi/trace | grep "ip" | cut -d "=" -f 2) ]]; then
-            listenIPv6PortConfig="listen [::]:${port};"
-        fi
-        cat <<EOF >${nginxConfigPath}checkPortOpen.conf
-server {
-    listen ${port};
-    ${listenIPv6PortConfig}
-    server_name ${domain};
-    location /checkPort {
-        return 200 'fjkvymb6len';
-    }
-    location /ip {
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header REMOTE-HOST \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        default_type text/plain;
-        return 200 \$proxy_add_x_forwarded_for;
-    }
+        ensureCaddyConfig
+        # Initialize caddy configuration
+        cat <<EOF >"${caddyConfigPath}checkPortOpen.caddy"
+http://${domain}:${port} {
+	handle /checkPort {
+		respond "fjkvymb6len" 200
+	}
+	handle /ip {
+		header Content-Type text/plain
+		@xff header X-Forwarded-For *
+		respond @xff "{http.request.header.X-Forwarded-For}, {http.request.remote.host}" 200
+		respond "{http.request.remote.host}" 200
+	}
 }
 EOF
-        if ! handleNginx start; then
-            rm -f "${nginxConfigPath}checkPortOpen.conf"
-            echoContent red " ---> Nginx failed to start, cannot check port; check service logs and port usage"
+        if ! handleCaddy start; then
+            rm -f "${caddyConfigPath}checkPortOpen.caddy"
+            echoContent red " ---> Caddy failed to start, cannot check port; check service logs and port usage"
             return 1
         fi
-        # 检查域名+端口的开放
+        # Check domain + port open status
         checkPortOpenResult=$(curl -s -m 10 "http://${domain}:${port}/checkPort")
         localIP=$(curl -s -m 10 "http://${domain}:${port}/ip")
-        rm -f "${nginxConfigPath}checkPortOpen.conf"
-        if ! handleNginx stop; then
+        rm -f "${caddyConfigPath}checkPortOpen.caddy"
+        if ! handleCaddy stop; then
             echoContent red " ---> Failed to stop the port-check service, aborting port check"
             return 1
         fi
@@ -1850,7 +1890,7 @@ EOF
             else
                 if [[ -z "${checkPortOpenResult}" ]]; then
                     echoContent red " ---> Please check if there is a web firewall, such as Oracle and other cloud service providers"
-                    echoContent red " ---> Check whether you have installed nginx and there are configuration conflicts. You can try DD pure system and try again"
+                    echoContent red " ---> Check whether you have installed caddy and there are configuration conflicts. You can try DD pure system and try again"
                 else
                     echoContent red " ---> Error log: ${checkPortOpenResult}, please submit feedback on this error log through issues"
                 fi
@@ -1861,13 +1901,13 @@ EOF
     fi
 }
 
-# Initialize Nginx application certificate configuration
-initTLSNginxConfig() {
-    if ! handleNginx stop; then
-        echoContent red " ---> Failed to stop Nginx; cannot initialize TLS configuration"
+# Initialize Caddy application certificate configuration
+initTLSCaddyConfig() {
+    if ! handleCaddy stop; then
+        echoContent red " ---> Failed to stop Caddy; cannot initialize TLS configuration"
         return 1
     fi
-    echoContent skyBlue "\nProgress $1/${totalProgress}: Initializing Nginx application certificate configuration"
+    echoContent skyBlue "\nProgress $1/${totalProgress}: Initializing Caddy application certificate configuration"
     if [[ -n "${currentHost}" && -z "${lastInstallationConfig}" ]]; then
         echo
         read -r -p "Read the last installation record. Do you want to use the domain name from the last installation? [y/n]:" historyDomainStatus
@@ -1889,226 +1929,109 @@ initTLSNginxConfig() {
 
     if [[ -z ${domain} ]]; then
         echoContent red "Domain name cannot be empty--->"
-        initTLSNginxConfig 3 || return 1
+        initTLSCaddyConfig 3 || return 1
     else
         dnsTLSDomain=$(echo "${domain}" | awk -F "." '{$1="";print $0}' | sed 's/^[[:space:]]*//' | sed 's/ /./g')
         if [[ "${selectCoreType}" == "1" ]] && xraySelectionNeedsCustomPort "${selectCustomInstallType}"; then
             customPortFunction || return 1
         fi
-        # 修改配置
-        if ! handleNginx stop; then
-            echoContent red " ---> Failed to stop Nginx; cannot continue initializing TLS configuration"
+        # Update configuration
+        if ! handleCaddy stop; then
+            echoContent red " ---> Failed to stop Caddy; cannot continue initializing TLS configuration"
             return 1
         fi
     fi
 }
 
-# Delete nginx default configuration
-removeNginxDefaultConf() {
-    if [[ -f ${nginxConfigPath}default.conf ]]; then
-        if [[ "$(grep -c "server_name" <${nginxConfigPath}default.conf)" == "1" ]] && [[ "$(grep -c "server_name  localhost;" <${nginxConfigPath}default.conf)" == "1" ]]; then
-            echoContent green " ---> Delete Nginx default configuration"
-            rm -rf ${nginxConfigPath}default.conf >/dev/null 2>&1
-        fi
-    fi
+# Clean up Caddy default configuration and ensure main Caddyfile is initialized
+removeCaddyDefaultConf() {
+    ensureCaddyConfig
 }
-# Modify nginx redirection configuration
-updateRedirectNginxConf() {
-    local redirectDomain=
-    redirectDomain=${domain}:${port}
-
-    local nginxH2Conf=
-    nginxH2Conf="listen 127.0.0.1:31302 http2 so_keepalive=on proxy_protocol;"
-    nginxVersion=$(nginx -v 2>&1)
-
-    if echo "${nginxVersion}" | grep -q "1.25" && [[ $(echo "${nginxVersion}" | awk -F "[.]" '{print $3}') -gt 0 ]] || [[ $(echo "${nginxVersion}" | awk -F "[.]" '{print $2}') -gt 25 ]]; then
-        nginxH2Conf="listen 127.0.0.1:31302 so_keepalive=on proxy_protocol;http2 on;"
-    fi
-
-    cat <<EOF >${nginxConfigPath}alone.conf
-    server {
-    		listen 127.0.0.1:31300;
-    		server_name _;
-    		return 403;
-    }
-EOF
+# Modify caddy redirection configuration
+updateRedirectCaddyConf() {
+    ensureCaddyConfig
+    local grpcHandles=""
 
     if echo "${selectCustomInstallType}" | grep -qE ",2,|,5," || [[ -z "${selectCustomInstallType}" ]]; then
-
-        cat <<EOF >>${nginxConfigPath}alone.conf
-server {
-	${nginxH2Conf}
-	server_name ${domain};
-	root ${nginxStaticPath};
-
-    set_real_ip_from 127.0.0.1;
-    real_ip_header proxy_protocol;
-
-	client_header_timeout 1071906480m;
-    keepalive_timeout 1071906480m;
-
-    location /${currentPath}grpc {
-    	if (\$content_type !~ "application/grpc") {
-    		return 404;
-    	}
- 		client_max_body_size 0;
-		grpc_set_header X-Real-IP \$proxy_add_x_forwarded_for;
-		client_body_timeout 1071906480m;
-		grpc_read_timeout 1071906480m;
-		grpc_pass grpc://127.0.0.1:31301;
+        grpcHandles="	handle /${currentPath}grpc* {
+		@notGrpc not header Content-Type application/grpc*
+		respond @notGrpc 404
+		reverse_proxy h2c://127.0.0.1:31301
 	}
-
-	location /${currentPath}trojangrpc {
-		if (\$content_type !~ "application/grpc") {
-            		return 404;
-		}
- 		client_max_body_size 0;
-		grpc_set_header X-Real-IP \$proxy_add_x_forwarded_for;
-		client_body_timeout 1071906480m;
-		grpc_read_timeout 1071906480m;
-		grpc_pass grpc://127.0.0.1:31304;
-	}
-	location / {
-    }
-}
-EOF
-    elif echo "${selectCustomInstallType}" | grep -q ",5," || [[ -z "${selectCustomInstallType}" ]]; then
-        cat <<EOF >>${nginxConfigPath}alone.conf
-server {
-	${nginxH2Conf}
-
-	set_real_ip_from 127.0.0.1;
-    real_ip_header proxy_protocol;
-
-	server_name ${domain};
-	root ${nginxStaticPath};
-
-	location /${currentPath}grpc {
-		client_max_body_size 0;
-		keepalive_requests 4294967296;
-		client_body_timeout 1071906480m;
- 		send_timeout 1071906480m;
- 		lingering_close always;
- 		grpc_read_timeout 1071906480m;
- 		grpc_send_timeout 1071906480m;
-		grpc_pass grpc://127.0.0.1:31301;
-	}
-	location / {
-    }
-}
-EOF
-
-    elif echo "${selectCustomInstallType}" | grep -q ",2," || [[ -z "${selectCustomInstallType}" ]]; then
-        cat <<EOF >>${nginxConfigPath}alone.conf
-server {
-	${nginxH2Conf}
-
-	set_real_ip_from 127.0.0.1;
-    real_ip_header proxy_protocol;
-
-    server_name ${domain};
-	root ${nginxStaticPath};
-
-	location /${currentPath}trojangrpc {
-		client_max_body_size 0;
-		# keepalive_time 1071906480m;
-		keepalive_requests 4294967296;
-		client_body_timeout 1071906480m;
- 		send_timeout 1071906480m;
- 		lingering_close always;
- 		grpc_read_timeout 1071906480m;
- 		grpc_send_timeout 1071906480m;
-		grpc_pass grpc://127.0.0.1:31301;
-	}
-	location / {
-    }
-}
-EOF
-    else
-
-        cat <<EOF >>${nginxConfigPath}alone.conf
-server {
-	${nginxH2Conf}
-
-	set_real_ip_from 127.0.0.1;
-    real_ip_header proxy_protocol;
-
-	server_name ${domain};
-	root ${nginxStaticPath};
-
-	location / {
-	}
-}
-EOF
+	handle /${currentPath}trojangrpc* {
+		@notGrpc not header Content-Type application/grpc*
+		respond @notGrpc 404
+		reverse_proxy h2c://127.0.0.1:31304
+	}"
+    elif echo "${selectCustomInstallType}" | grep -q ",5,"; then
+        grpcHandles="	handle /${currentPath}grpc* {
+		reverse_proxy h2c://127.0.0.1:31301
+	}"
+    elif echo "${selectCustomInstallType}" | grep -q ",2,"; then
+        grpcHandles="	handle /${currentPath}trojangrpc* {
+		reverse_proxy h2c://127.0.0.1:31301
+	}"
     fi
 
-    cat <<EOF >>${nginxConfigPath}alone.conf
-server {
-	listen 127.0.0.1:31300 proxy_protocol;
-	server_name ${domain};
+    cat <<EOF >"${caddyConfigPath}alone.caddy"
+http://:31300 {
+	bind 127.0.0.1
+	@validHost host ${domain}
+	handle @validHost {
+		# v2ray-agent-302-start
+		# v2ray-agent-302-end
+		root * ${caddyStaticPath}
+		file_server
+	}
+	handle {
+		respond 403
+	}
+}
 
-	set_real_ip_from 127.0.0.1;
-	real_ip_header proxy_protocol;
-
-	root ${nginxStaticPath};
-	location / {
+http://${domain}:31302 {
+	bind 127.0.0.1
+${grpcHandles}
+	handle {
+		# v2ray-agent-302-start
+		# v2ray-agent-302-end
+		root * ${caddyStaticPath}
+		file_server
 	}
 }
 EOF
-    handleNginx stop
+    handleCaddy stop
 }
-# singbox Nginx config
-singBoxNginxConfig() {
+# singbox Caddy config
+singBoxCaddyConfig() {
+    ensureCaddyConfig
     local type=$1
     local port=$2
 
-    local nginxH2Conf=
-    nginxH2Conf="listen ${port} http2 so_keepalive=on ssl;"
-    nginxVersion=$(nginx -v 2>&1)
-
-    local singBoxNginxSSL=
-    singBoxNginxSSL="ssl_certificate /etc/v2ray-agent/tls/${domain}.crt;ssl_certificate_key /etc/v2ray-agent/tls/${domain}.key;"
-
-    if echo "${nginxVersion}" | grep -q "1.25" && [[ $(echo "${nginxVersion}" | awk -F "[.]" '{print $3}') -gt 0 ]] || [[ $(echo "${nginxVersion}" | awk -F "[.]" '{print $2}') -gt 25 ]]; then
-        nginxH2Conf="listen ${port} so_keepalive=on ssl;http2 on;"
-    fi
-
     if echo "${selectCustomInstallType}" | grep -q ",11," || [[ "$1" == "all" ]]; then
-        cat <<EOF >>${nginxConfigPath}sing_box_VMess_HTTPUpgrade.conf
-server {
-	${nginxH2Conf}
-
-	server_name ${domain};
-	root ${nginxStaticPath};
-    ${singBoxNginxSSL}
-
-    ssl_protocols              TLSv1.2 TLSv1.3;
-    ssl_ciphers                TLS13_AES_128_GCM_SHA256:TLS13_AES_256_GCM_SHA384:TLS13_CHACHA20_POLY1305_SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305;
-    ssl_prefer_server_ciphers  on;
-
-    resolver                   1.1.1.1 valid=60s;
-    resolver_timeout           2s;
-    client_max_body_size 100m;
-
-    location /${currentPath} {
-        if (\$http_upgrade != "websocket") {
-            return 444;
-        }
-
-        proxy_pass                          http://127.0.0.1:31306;
-        proxy_http_version                  1.1;
-        proxy_set_header Upgrade            \$http_upgrade;
-        proxy_set_header Connection         "upgrade";
-        proxy_set_header X-Real-IP          \$remote_addr;
-        proxy_set_header X-Forwarded-For    \$proxy_add_x_forwarded_for;
-        proxy_set_header Host               \$host;
-        proxy_redirect                      off;
+        cat <<EOF >"${caddyConfigPath}sing_box_VMess_HTTPUpgrade.caddy"
+https://${domain}:${port} {
+	tls /etc/v2ray-agent/tls/${domain}.crt /etc/v2ray-agent/tls/${domain}.key {
+		protocols tls1.2 tls1.3
+	}
+	@ws {
+		path /${currentPath} /${currentPath}/*
+		header Connection *Upgrade*
+		header Upgrade websocket
+	}
+	handle @ws {
+		reverse_proxy 127.0.0.1:31306
+	}
+	handle /${currentPath}* {
+		abort
+	}
+	handle {
+		root * ${caddyStaticPath}
+		file_server
 	}
 }
 EOF
     fi
 }
-
 # check ip
 checkIP() {
     echoContent skyBlue "\n ---> Check the domain name ip"
@@ -2120,12 +2043,12 @@ checkIP() {
         echoContent yellow " --->1.Check whether the domain name is written correctly"
         echoContent yellow " --->2.Check whether the domain name dns resolution is correct"
         echoContent yellow " --->3.If the parsing is correct, please wait for the dns to take effect, which is expected to take effect within three minutes"
-        echoContent yellow " --->4.If you report Nginx startup problems, please start nginx manually to check the errors. If you cannot handle it yourself, please submit issues"
+        echoContent yellow " --->4.If you report Caddy startup problems, please start caddy manually to check the errors. If you cannot handle it yourself, please submit issues"
         echo
         echoContent skyBlue " ---> If the above settings are correct, please reinstall a pure system and try again"
 
         if [[ -n ${localIP} ]]; then
-            echoContent yellow " ---> Detection of abnormal return value, it is recommended to manually uninstall nginx and re-execute the script"
+            echoContent yellow " ---> Detection of abnormal return value, it is recommended to manually uninstall caddy and re-execute the script"
             echoContent red " ---> Exception result: ${localIP}"
         fi
         exit 0
@@ -2323,7 +2246,7 @@ customPortFunction() {
                 echoContent yellow "\n ---> Port: ${port}"
                 if [[ -z "${btDomain}" ]]; then
                     checkDNSIP "${domain}"
-                    removeNginxDefaultConf
+                    removeCaddyDefaultConf
                     checkPortOpen "${port}" "${domain}" || return 1
                 fi
             else
@@ -2482,49 +2405,49 @@ randomNum() {
         echo $((RANDOM % $2 + $1))
     fi
 }
-# Nginx disguise blog
-nginxBlog() {
+# Caddy disguise blog
+caddyBlog() {
     if [[ -n "$1" ]]; then
         echoContent skyBlue "\nProgress$1/${totalProgress}: Add fake site"
     else
         echoContent yellow "\n Add a cover website "
     fi
 
-    if [[ -d "${nginxStaticPath}" && -f "${nginxStaticPath}/check" ]]; then
+    if [[ -d "${caddyStaticPath}" && -f "${caddyStaticPath}/check" ]]; then
         echo
         if [[ -z "${lastInstallationConfig}" ]]; then
-            read -r -p "Detected installation of fake site, do you need to reinstall [y/n]:" nginxBlogInstallStatus
+            read -r -p "Detected installation of fake site, do you need to reinstall [y/n]:" caddyBlogInstallStatus
         else
-            nginxBlogInstallStatus="n"
+            caddyBlogInstallStatus="n"
         fi
 
-        if [[ "${nginxBlogInstallStatus}" == "y" ]]; then
-            rm -rf "${nginxStaticPath}*"
+        if [[ "${caddyBlogInstallStatus}" == "y" ]]; then
+            rm -rf "${caddyStaticPath}*"
             #  randomNum=$((RANDOM % 6 + 1))
             randomNum=$(randomNum 1 9)
             if [[ "${release}" == "alpine" ]]; then
-                wget -q -P "${nginxStaticPath}" "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/fodder/blog/unable/html${randomNum}.zip"
+                wget -q -P "${caddyStaticPath}" "https://raw.githubusercontent.com/tobby888/v2ray-agent/master/fodder/blog/unable/html${randomNum}.zip"
             else
-                wget -q "${wgetShowProgressStatus}" -P "${nginxStaticPath}" "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/fodder/blog/unable/html${randomNum}.zip"
+                wget -q "${wgetShowProgressStatus}" -P "${caddyStaticPath}" "https://raw.githubusercontent.com/tobby888/v2ray-agent/master/fodder/blog/unable/html${randomNum}.zip"
             fi
 
-            unzip -o "${nginxStaticPath}html${randomNum}.zip" -d "${nginxStaticPath}" >/dev/null
-            rm -f "${nginxStaticPath}html${randomNum}.zip*"
+            unzip -o "${caddyStaticPath}html${randomNum}.zip" -d "${caddyStaticPath}" >/dev/null
+            rm -f "${caddyStaticPath}html${randomNum}.zip*"
             echoContent green " ---> Added fake site successfully"
         fi
     else
         randomNum=$(randomNum 1 9)
         #        randomNum=$((RANDOM % 6 + 1))
-        rm -rf "${nginxStaticPath}*"
+        rm -rf "${caddyStaticPath}*"
 
         if [[ "${release}" == "alpine" ]]; then
-            wget -q -P "${nginxStaticPath}" "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/fodder/blog/unable/html${randomNum}.zip"
+            wget -q -P "${caddyStaticPath}" "https://raw.githubusercontent.com/tobby888/v2ray-agent/master/fodder/blog/unable/html${randomNum}.zip"
         else
-            wget -q "${wgetShowProgressStatus}" -P "${nginxStaticPath}" "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/fodder/blog/unable/html${randomNum}.zip"
+            wget -q "${wgetShowProgressStatus}" -P "${caddyStaticPath}" "https://raw.githubusercontent.com/tobby888/v2ray-agent/master/fodder/blog/unable/html${randomNum}.zip"
         fi
 
-        unzip -o "${nginxStaticPath}html${randomNum}.zip" -d "${nginxStaticPath}" >/dev/null
-        rm -f "${nginxStaticPath}html${randomNum}.zip*"
+        unzip -o "${caddyStaticPath}html${randomNum}.zip" -d "${caddyStaticPath}" >/dev/null
+        rm -f "${caddyStaticPath}html${randomNum}.zip*"
         echoContent green " ---> Added fake site successfully"
     fi
 
@@ -2533,9 +2456,9 @@ nginxBlog() {
 # Modify http_port_t port
 updateSELinuxHTTPPortT() {
 
-    $(find /usr/bin /usr/sbin | grep -w journalctl) -xe >/etc/v2ray-agent/nginx_error.log 2>&1
+    $(find /usr/bin /usr/sbin | grep -w journalctl) -xe >/etc/v2ray-agent/caddy_error.log 2>&1
 
-    if find /usr/bin /usr/sbin | grep -q -w semanage && find /usr/bin /usr/sbin | grep -q -w getenforce && grep -E "31300|31302" </etc/v2ray-agent/nginx_error.log | grep -q "Permission denied"; then
+    if find /usr/bin /usr/sbin | grep -q -w semanage && find /usr/bin /usr/sbin | grep -q -w getenforce && grep -E "31300|31302" </etc/v2ray-agent/caddy_error.log | grep -q "Permission denied"; then
         echoContent red " ---> Check if the SELinux port is open"
         if ! $(find /usr/bin /usr/sbin | grep -w semanage) port -l | grep http_port | grep -q 31300; then
             $(find /usr/bin /usr/sbin | grep -w semanage) port -a -t http_port_t -p tcp 31300
@@ -2553,64 +2476,65 @@ updateSELinuxHTTPPortT() {
     fi
 }
 
-# Check whether the Nginx service is running
-isNginxRunning() {
+# Check whether the Caddy service is running
+isCaddyRunning() {
     if [[ "${release}" == "alpine" ]]; then
-        rc-service nginx status >/dev/null 2>&1
+        rc-service caddy status >/dev/null 2>&1
     else
-        systemctl is-active --quiet nginx
+        systemctl is-active --quiet caddy
     fi
 }
 
-#Operation Nginx
-handleNginx() {
-    local -a nginxStart nginxStop nginxStatus
+# Operation Caddy
+handleCaddy() {
+    local -a caddyStart caddyStop caddyStatus
     if [[ "${release}" == "alpine" ]]; then
-        nginxStart=(rc-service nginx start)
-        nginxStop=(rc-service nginx stop)
-        nginxStatus=(rc-service nginx status)
+        caddyStart=(rc-service caddy start)
+        caddyStop=(rc-service caddy stop)
+        caddyStatus=(rc-service caddy status)
     else
-        nginxStart=(systemctl start nginx)
-        nginxStop=(systemctl stop nginx)
-        nginxStatus=(systemctl is-active --quiet nginx)
+        caddyStart=(systemctl start caddy)
+        caddyStop=(systemctl stop caddy)
+        caddyStatus=(systemctl is-active --quiet caddy)
     fi
 
     if [[ "$1" == "start" ]]; then
         if echo "${selectCustomInstallType}" | grep -qwE ",7,|,8,|,7,8,"; then
             return 0
         fi
-        if "${nginxStatus[@]}" >/dev/null 2>&1; then
+        ensureCaddyConfig
+        if "${caddyStatus[@]}" >/dev/null 2>&1; then
             return 0
         fi
 
         local startResult=0
-        "${nginxStart[@]}" 2>/etc/v2ray-agent/nginx_error.log || startResult=$?
-        if [[ "${startResult}" -ne 0 ]] || ! "${nginxStatus[@]}" >/dev/null 2>&1; then
+        "${caddyStart[@]}" 2>/etc/v2ray-agent/caddy_error.log || startResult=$?
+        if [[ "${startResult}" -ne 0 ]] || ! "${caddyStatus[@]}" >/dev/null 2>&1; then
             if [[ "${release}" != "alpine" ]] && updateSELinuxHTTPPortT; then
                 startResult=0
-                "${nginxStart[@]}" 2>/etc/v2ray-agent/nginx_error.log || startResult=$?
+                "${caddyStart[@]}" 2>/etc/v2ray-agent/caddy_error.log || startResult=$?
             fi
-            if [[ "${startResult}" -ne 0 ]] || ! "${nginxStatus[@]}" >/dev/null 2>&1; then
-                echoContent red " ---> Nginx failed to start, check service logs and port usage"
-                cat /etc/v2ray-agent/nginx_error.log
-                nginx -t || true
+            if [[ "${startResult}" -ne 0 ]] || ! "${caddyStatus[@]}" >/dev/null 2>&1; then
+                echoContent red " ---> Caddy failed to start, check service logs and port usage"
+                cat /etc/v2ray-agent/caddy_error.log
+                caddy validate --config /etc/caddy/Caddyfile || true
                 return 1
             fi
         fi
-        echoContent green " ---> Nginx started successfully"
+        echoContent green " ---> Caddy started successfully"
     elif [[ "$1" == "stop" ]]; then
-        if ! "${nginxStatus[@]}" >/dev/null 2>&1; then
+        if ! "${caddyStatus[@]}" >/dev/null 2>&1; then
             return 0
         fi
-        if ! "${nginxStop[@]}"; then
-            echoContent red " ---> Nginx failed to stop, check the host service status"
+        if ! "${caddyStop[@]}"; then
+            echoContent red " ---> Caddy failed to stop, check the host service status"
             return 1
         fi
-        if "${nginxStatus[@]}" >/dev/null 2>&1; then
-            echoContent red " ---> Nginx is still running, check the host service status"
+        if "${caddyStatus[@]}" >/dev/null 2>&1; then
+            echoContent red " ---> Caddy is still running, check the host service status"
             return 1
         fi
-        echoContent green " ---> Nginx closed successfully"
+        echoContent green " ---> Caddy closed successfully"
     else
         return 2
     fi
@@ -2722,7 +2646,7 @@ renewalTLS() {
     fi
 
     echoContent yellow " ---> Certificate is within the ${sslRenewalThresholdDays}-day renewal window, starting renewal"
-    handleNginx stop || return 1
+    handleCaddy stop || return 1
 
     if [[ "${coreInstallType}" == "1" ]]; then
         handleXray stop
@@ -2751,12 +2675,12 @@ renewalTLS() {
         elif [[ "${coreInstallType}" == "2" ]]; then
             handleSingBox start
         fi
-        handleNginx start || return 1
+        handleCaddy start || return 1
         return 1
     fi
 
     reloadCore
-    handleNginx start || return 1
+    handleCaddy start || return 1
     return 0
 }
 
@@ -3999,7 +3923,7 @@ portHoppingMenu() {
     *) return 0 ;;
     esac
     readPortHopping "${type}" "${targetPort}"
-    readNginxSubscribe
+    readCaddySubscribe
     if [[ -n "${subscribePort}" ]]; then
         subscribe false
     fi
@@ -4800,11 +4724,11 @@ EOF
     # routing
     # VLESS_TCP_TLS_Vision
     # VLESS_TCP_TLS_Vision
-    local fallbacksList='{"dest":31300,"xver":1},{"alpn":"h2","dest":31302,"xver":1}'
+    local fallbacksList='{"dest":31300,"xver":0},{"alpn":"h2","dest":31302,"xver":0}'
 
     # trojan
     if echo "${selectCustomInstallType}" | grep -q ",4," || [[ "$1" == "all" ]]; then
-        fallbacksList='{"dest":31296,"xver":1},{"alpn":"h2","dest":31302,"xver":1}'
+        fallbacksList='{"dest":31296,"xver":1},{"alpn":"h2","dest":31302,"xver":0}'
         cat <<EOF >/etc/v2ray-agent/xray/conf/04_trojan_TCP_inbounds.json
 {
 "inbounds":[
@@ -4818,7 +4742,7 @@ EOF
 		"fallbacks":[
 			{
 			    "dest":"31300",
-			    "xver":1
+			    "xver":0
 			}
 		]
 	  },
@@ -4919,7 +4843,7 @@ EOF
     elif [[ -z "$3" ]]; then
         rm /etc/v2ray-agent/xray/conf/12_VLESS_XHTTP_inbounds.json >/dev/null 2>&1
     fi
-    # VLESS XHTTP TLS (Xray only, without Nginx)
+    # VLESS XHTTP TLS (Xray only, without Caddy)
     if echo "${selectCustomInstallType}" | grep -q ",14," || [[ "$1" == "all" ]]; then
         initXrayXHTTPTLSPort
 
@@ -4954,7 +4878,7 @@ EOF
         "version": 2,
         "masquerade": {
           "type": "file",
-          "dir": "${nginxStaticPath}"
+          "dir": "${caddyStaticPath}"
         }
       }
     }
@@ -5274,7 +5198,7 @@ initSingBoxConfig() {
         echoContent green "\n ---> VLESS_Vision Port : ${result[-1]}"
 
         checkDNSIP "${domain}"
-        removeNginxDefaultConf
+        removeCaddyDefaultConf
         handleSingBox stop
 
         checkPortOpen "${result[-1]}" "${domain}" || return 1
@@ -5309,7 +5233,7 @@ EOF
         echoContent green "\n ---> VLESS_WS Port : ${result[-1]}"
 
         checkDNSIP "${domain}"
-        removeNginxDefaultConf
+        removeCaddyDefaultConf
         handleSingBox stop
         randomPathFunction
         checkPortOpen "${result[-1]}" "${domain}" || return 1
@@ -5350,7 +5274,7 @@ EOF
         echoContent green "\n ---> VMess_ws Port : ${result[-1]}"
 
         checkDNSIP "${domain}"
-        removeNginxDefaultConf
+        removeCaddyDefaultConf
         handleSingBox stop
         randomPathFunction
         checkPortOpen "${result[-1]}" "${domain}" || return 1
@@ -5603,13 +5527,13 @@ EOF
         echoContent green "\n ---> VMess_HTTPUpgrade Port : ${result[-1]}"
 
         checkDNSIP "${domain}"
-        removeNginxDefaultConf
+        removeCaddyDefaultConf
         handleSingBox stop
         randomPathFunction
-        rm -rf "${nginxConfigPath}sing_box_VMess_HTTPUpgrade.conf" >/dev/null 2>&1
+        rm -rf "${caddyConfigPath}sing_box_VMess_HTTPUpgrade.caddy" >/dev/null 2>&1
         checkPortOpen "${result[-1]}" "${domain}" || return 1
-        singBoxNginxConfig "$1" "${result[-1]}"
-        bootStartup nginx
+        singBoxCaddyConfig "$1" "${result[-1]}"
+        bootStartup caddy
         cat <<EOF >/etc/v2ray-agent/sing-box/conf/config/11_VMess_HTTPUpgrade_inbounds.json
 {
     "inbounds":[
@@ -6651,74 +6575,56 @@ showAccounts() {
 
     fi
 }
-# Remove nginx302 configuration
-removeNginx302() {
-    local line
-    local count=
-    while IFS= read -r line; do
-
-        if ! echo "${line}" | grep -q "request_uri"; then
-            local removeIndex=
-            removeIndex=$(echo "${line}" | awk -F "[:]" '{print $1}')
-            removeIndex=$((removeIndex + count))
-            sed -i "${removeIndex}d" "${nginxConfigPath}alone.conf"
-            count=$((count - 1))
-        fi
-    done < <(grep -n "return 302" <"${nginxConfigPath}alone.conf")
+# Remove caddy302 configuration
+removeCaddy302() {
+    if [[ -f "${caddyConfigPath}alone.caddy" ]]; then
+        sed -i '/^[[:space:]]*redir .* 302$/d' "${caddyConfigPath}alone.caddy"
+    fi
 }
 
 # Check if 302 is successful
-checkNginx302() {
+checkCaddy302() {
     local domain302Status=
-    domain302Status=$(curl -s "https://${currentHost}:${currentPort}")
-    if echo "${domain302Status}" | grep -q "302"; then
-        #        local domain302Result=
-        #        domain302Result=$(curl -L -s "https://${currentHost}:${currentPort}")
-        #        if [[ -n "${domain302Result}" ]]; then
+    domain302Status=$(curl -s -o /dev/null -w "%{http_code}" "https://${currentHost}:${currentPort}")
+    if [[ "${domain302Status}" == "302" ]]; then
         echoContent green " ---> 302 redirection set up successfully"
         exit 0
-        #        fi
     fi
     echoContent red " ---> 302 redirection setting failed, please double check whether it is the same as the example"
-    backupNginxConfig restoreBackup
+    backupCaddyConfig restoreBackup
 }
 
-# Backup and restore nginx files
-backupNginxConfig() {
+# Backup and restore caddy files
+backupCaddyConfig() {
     if [[ "$1" == "backup" ]]; then
-        cp ${nginxConfigPath}alone.conf /etc/v2ray-agent/alone_backup.conf
-        echoContent green " ---> nginx configuration file backup successful"
+        cp "${caddyConfigPath}alone.caddy" /etc/v2ray-agent/alone_backup.caddy
+        echoContent green " ---> caddy configuration file backup successful"
     fi
 
-    if [[ "$1" == "restoreBackup" ]] && [[ -f "/etc/v2ray-agent/alone_backup.conf" ]]; then
-        cp /etc/v2ray-agent/alone_backup.conf ${nginxConfigPath}alone.conf
-        echoContent green " ---> nginx configuration file restoration backup successful"
-        rm /etc/v2ray-agent/alone_backup.conf
+    if [[ "$1" == "restoreBackup" ]] && [[ -f "/etc/v2ray-agent/alone_backup.caddy" ]]; then
+        cp /etc/v2ray-agent/alone_backup.caddy "${caddyConfigPath}alone.caddy"
+        echoContent green " ---> caddy configuration file restoration backup successful"
+        rm -f /etc/v2ray-agent/alone_backup.caddy
     fi
 
 }
 # Add 302 configuration
-addNginx302() {
-
-    local line
-    local count=1
-    while IFS= read -r line; do
-        if [[ -n "${line}" ]]; then
-            local insertIndex=
-            insertIndex="$(echo "${line}" | awk -F "[:]" '{print $1}')"
-            insertIndex=$((insertIndex + count))
-            sed "${insertIndex}i return 302 '$1';" "${nginxConfigPath}alone.conf" >"${nginxConfigPath}tmpfile" && mv "${nginxConfigPath}tmpfile" "${nginxConfigPath}alone.conf"
-            count=$((count + 1))
-        else
-            echoContent red " ---> 302 Add failed"
-            backupNginxConfig restoreBackup
-        fi
-
-    done < <(grep -n "location / {" <"${nginxConfigPath}alone.conf")
+addCaddy302() {
+    if [[ ! -f "${caddyConfigPath}alone.caddy" ]] || ! grep -q "# v2ray-agent-302-start" "${caddyConfigPath}alone.caddy"; then
+        echoContent red " ---> 302 Add failed"
+        backupCaddyConfig restoreBackup
+        return 1
+    fi
+    awk -v target="$1" '
+        { print }
+        /# v2ray-agent-302-start/ {
+            print "\t\tredir " target " 302"
+        }
+    ' "${caddyConfigPath}alone.caddy" >"${caddyConfigPath}tmpfile" && mv "${caddyConfigPath}tmpfile" "${caddyConfigPath}alone.caddy"
 }
 
 # Update camouflage station
-updateNginxBlog() {
+updateCaddyBlog() {
     if [[ "${coreInstallType}" == "2" ]]; then
         echoContent red "\n ---> This feature only supports Xray-core core "
         exit 0
@@ -6731,7 +6637,7 @@ updateNginxBlog() {
         exit 0
     fi
     echoContent red "=============================================================="
-    echoContent yellow "# If you need to customize, please manually copy the template file to ${nginxStaticPath} \n"
+    echoContent yellow "# If you need to customize, please manually copy the template file to ${caddyStaticPath} \n"
     echoContent yellow "1.Newbie guide"
     echoContent yellow "2.Game website"
     echoContent yellow "3.Personal blog 01"
@@ -6743,9 +6649,9 @@ updateNginxBlog() {
     echoContent yellow "9.404 automatically jumps to baidu"
     echoContent yellow "10.302 redirect website"
     echoContent red "=============================================================="
-    read -r -p "Please select:" selectInstallNginxBlogType
+    read -r -p "Please select:" selectInstallCaddyBlogType
 
-    if [[ "${selectInstallNginxBlogType}" == "10" ]]; then
+    if [[ "${selectInstallCaddyBlogType}" == "10" ]]; then
         if [[ "${coreInstallType}" == "2" ]]; then
             echoContent red "\n ---> This feature only supports Xray-core core , Wait for a future update "
             exit 0
@@ -6759,41 +6665,43 @@ updateNginxBlog() {
         read -r -p "Please select:" redirectStatus
 
         if [[ "${redirectStatus}" == "1" ]]; then
-            backupNginxConfig backup
+            backupCaddyConfig backup
             read -r -p "Please enter the domain name to be redirected, for example https://www.baidu.com:" redirectDomain
-            removeNginx302
-            addNginx302 "${redirectDomain}"
-            handleNginx stop
-            handleNginx start
-            if ! isNginxRunning; then
-                backupNginxConfig restoreBackup
-                handleNginx start
+            removeCaddy302
+            addCaddy302 "${redirectDomain}"
+            handleCaddy stop
+            handleCaddy start
+            if ! isCaddyRunning; then
+                backupCaddyConfig restoreBackup
+                handleCaddy start
                 exit 0
             fi
-            checkNginx302
+            checkCaddy302
             exit 0
         fi
         if [[ "${redirectStatus}" == "2" ]]; then
-            removeNginx302
+            removeCaddy302
+            handleCaddy stop
+            handleCaddy start
             echoContent green " ---> Removed 302 redirect successfully"
             exit 0
         fi
     fi
-    if [[ "${selectInstallNginxBlogType}" =~ ^[1-9]$ ]]; then
-        rm -rf "${nginxStaticPath}*"
+    if [[ "${selectInstallCaddyBlogType}" =~ ^[1-9]$ ]]; then
+        rm -rf "${caddyStaticPath}*"
 
         if [[ "${release}" == "alpine" ]]; then
-            wget -q -P "${nginxStaticPath}" "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/fodder/blog/unable/html${selectInstallNginxBlogType}.zip"
+            wget -q -P "${caddyStaticPath}" "https://raw.githubusercontent.com/tobby888/v2ray-agent/master/fodder/blog/unable/html${selectInstallCaddyBlogType}.zip"
         else
-            wget -q "${wgetShowProgressStatus}" -P "${nginxStaticPath}" "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/fodder/blog/unable/html${selectInstallNginxBlogType}.zip"
+            wget -q "${wgetShowProgressStatus}" -P "${caddyStaticPath}" "https://raw.githubusercontent.com/tobby888/v2ray-agent/master/fodder/blog/unable/html${selectInstallCaddyBlogType}.zip"
         fi
 
-        unzip -o "${nginxStaticPath}html${selectInstallNginxBlogType}.zip" -d "${nginxStaticPath}" >/dev/null
-        rm -f "${nginxStaticPath}html${selectInstallNginxBlogType}.zip*"
+        unzip -o "${caddyStaticPath}html${selectInstallCaddyBlogType}.zip" -d "${caddyStaticPath}" >/dev/null
+        rm -f "${caddyStaticPath}html${selectInstallCaddyBlogType}.zip*"
         echoContent green " ---> Pseudo site replaced successfully"
     else
         echoContent red " ---> Wrong selection, please select again"
-        updateNginxBlog
+        updateCaddyBlog
     fi
 }
 
@@ -6811,23 +6719,22 @@ unInstall() {
     }
     # checkBTPanel
     echoContent yellow " ---> The script will not delete acme related configurations. To delete, please execute manually [rm -rf /root/.acme.sh]"
-    handleNginx stop
-    if ! isNginxRunning; then
-        echoContent green " ---> Stop Nginx successfully"
+    handleCaddy stop
+    if ! isCaddyRunning; then
+        echoContent green " ---> Stop Caddy successfully"
     fi
     removeCoreService xray || { echoContent red " ---> Xray service cleanup failed; uninstall stopped"; return 1; }
     removeCoreService sing-box || { echoContent red " ---> sing-box service cleanup failed; uninstall stopped"; return 1; }
 
     rm -rf /etc/v2ray-agent
-    rm -rf ${nginxConfigPath}alone.conf
-    rm -rf ${nginxConfigPath}checkPortOpen.conf >/dev/null 2>&1
-    rm -rf "${nginxConfigPath}sing_box_VMess_HTTPUpgrade.conf" >/dev/null 2>&1
-    rm -rf ${nginxConfigPath}checkPortOpen.conf >/dev/null 2>&1
+    rm -rf "${caddyConfigPath}alone.caddy"
+    rm -rf "${caddyConfigPath}checkPortOpen.caddy" >/dev/null 2>&1
+    rm -rf "${caddyConfigPath}sing_box_VMess_HTTPUpgrade.caddy" >/dev/null 2>&1
 
     unInstallSubscribe || return 1
 
-    if [[ -d "${nginxStaticPath}" && -f "${nginxStaticPath}/check" ]]; then
-        rm -rf "${nginxStaticPath}"
+    if [[ -d "${caddyStaticPath}" && -f "${caddyStaticPath}/check" ]]; then
+        rm -rf "${caddyStaticPath}"
         echoContent green " ---> Deletion of fake website completed"
     fi
 
@@ -7155,7 +7062,7 @@ addUser() {
         return 1
     fi
     echoContent green " ---> Added "
-    readNginxSubscribe
+    readCaddySubscribe
     if [[ -n "${subscribePort}" ]]; then
         subscribe false || return 1
     fi
@@ -7192,7 +7099,7 @@ removeUser() {
             return 1
         fi
         echoContent green " ---> User deleted"
-        readNginxSubscribe
+        readCaddySubscribe
         if [[ -n "${subscribePort}" ]]; then
             subscribe false || echoContent red " ---> User deleted, but subscription refresh failed"
         fi
@@ -7303,7 +7210,7 @@ removeUser() {
             echoContent red " ---> User deleted, but core reload failed; check the configuration before restarting"
             return 1
         fi
-        readNginxSubscribe
+        readCaddySubscribe
         if [[ -n "${subscribePort}" ]]; then
             subscribe false
         fi
@@ -7315,7 +7222,7 @@ updateV2RayAgent() {
     echoContent skyBlue "\nProgress$1/${totalProgress}: Update v2ray-agent script"
     local scriptTemp
     scriptTemp=$(mktemp /etc/v2ray-agent/.install.XXXXXX) || return 1
-    if ! wget -q -O "${scriptTemp}" "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/shell/install_en.sh" ||
+    if ! wget -q -O "${scriptTemp}" "https://raw.githubusercontent.com/tobby888/v2ray-agent/master/shell/install_en.sh" ||
         [[ ! -s "${scriptTemp}" ]] || ! bash -n "${scriptTemp}"; then
         rm -f "${scriptTemp}"
         echoContent red " ---> Script download or validation failed; keeping the current version"
@@ -7332,7 +7239,7 @@ updateV2RayAgent() {
     echoContent yellow " ---> Please manually execute [vasma] to open the script"
     echoContent green " ---> Current version: ${version}\n"
     echoContent yellow "If the update fails, please manually execute the following command\n"
-    echoContent skyBlue "wget -O /root/install.sh --no-check-certificate https://raw.githubusercontent.com/mack-a/v2ray-agent/master/shell/install_en.sh && chmod 700 /root/install.sh && /root/install.sh"
+    echoContent skyBlue "wget -O /root/install.sh --no-check-certificate https://raw.githubusercontent.com/tobby888/v2ray-agent/master/shell/install_en.sh && chmod 700 /root/install.sh && /root/install.sh"
     echo
     exit 0
 }
@@ -11370,9 +11277,9 @@ customSingBoxInstall() {
         installTools 1 || return 1
         # Apply for tls
         if echo "${selectCustomInstallType}" | grep -q -E ",0,|,1,|,3,|,4,|,6,|,9,|,10,|,11,|,13,"; then
-            initTLSNginxConfig 2 || return 1
+            initTLSCaddyConfig 2 || return 1
             installTLS 3 || return 1
-            handleNginx stop || return 1
+            handleCaddy stop || return 1
         fi
 
         removeCoreService xray || return 1
@@ -11383,8 +11290,8 @@ customSingBoxInstall() {
         installCronTLS 7
         handleSingBox stop
         handleSingBox start
-        handleNginx stop || return 1
-        handleNginx start || return 1
+        handleCaddy stop || return 1
+        handleCaddy start || return 1
         # 生成账号
         checkGFWStatue 8
         showAccounts 9
@@ -11404,7 +11311,7 @@ installXrayReality() {
 
     cleanUp singBoxDel || return 1
 
-    handleNginx stop
+    handleCaddy stop
 
     # 安装Xray
     installXray 2 false || return 1
@@ -11451,7 +11358,7 @@ customXrayInstall() {
     echoContent yellow "7.VLESS+Reality+uTLS+Vision[ Recommended ]"
     # echoContent yellow "8.VLESS+Reality+gRPC"
     echoContent yellow "12.VLESS+REALITY+XHTTP"
-    echoContent yellow "14.VLESS+XHTTP+TLS[CDN supported, Random port, No need for Nginx]"
+    echoContent yellow "14.VLESS+XHTTP+TLS[CDN supported, Random port, No need for Caddy]"
     read -r -p "Please select [multiple selection], [for example: 123]:" selectCustomInstallType
     echoContent skyBlue "--------------------------------------------------------------"
     if echo "${selectCustomInstallType}" | grep -q "，"; then
@@ -11479,7 +11386,7 @@ customXrayInstall() {
         else
             # Apply for tls
             if xraySelectionNeedsCertificate "${selectCustomInstallType}"; then
-                initTLSNginxConfig 2 || return 1
+                initTLSCaddyConfig 2 || return 1
                 handleXray stop
                 installTLS 3 || return 1
             else
@@ -11487,21 +11394,21 @@ customXrayInstall() {
             fi
         fi
 
-        handleNginx stop || return 1
+        handleCaddy stop || return 1
         # 随机path
         if echo "${selectCustomInstallType}" | grep -qE ",1,|,2,|,3,|,5,|,12,|,14,"; then
             randomPathFunction 4
         fi
         if [[ -n "${btDomain}" ]]; then
             echoContent skyBlue "\nProgress 6/${totalProgress}: Pagoda panel detected, skipping disguised website"
-        elif ! xraySelectionNeedsNginx "${selectCustomInstallType}"; then
-            echoContent skyBlue "\nProgress 6/${totalProgress}: Selected protocols do not require Nginx, skipping disguised website"
+        elif ! xraySelectionNeedsCaddy "${selectCustomInstallType}"; then
+            echoContent skyBlue "\nProgress 6/${totalProgress}: Selected protocols do not require Caddy, skipping disguised website"
         else
-            nginxBlog 6
+            caddyBlog 6
         fi
-        if xraySelectionNeedsNginx "${selectCustomInstallType}"; then
-            updateRedirectNginxConf
-            handleNginx start || return 1
+        if xraySelectionNeedsCaddy "${selectCustomInstallType}"; then
+            updateRedirectCaddyConf
+            handleCaddy start || return 1
         fi
 
         # Install Xray
@@ -11580,12 +11487,12 @@ xrayCoreInstall() {
         customPortFunction || return 1
     else
         # Apply for tls
-        initTLSNginxConfig 3 || return 1
+        initTLSCaddyConfig 3 || return 1
         handleXray stop
         installTLS 4 || return 1
     fi
 
-    handleNginx stop || return 1
+    handleCaddy stop || return 1
     randomPathFunction 5
 
     # Install Xray
@@ -11598,15 +11505,15 @@ xrayCoreInstall() {
     if [[ -n "${btDomain}" ]]; then
         echoContent skyBlue "\nProgress 11/${totalProgress}: Pagoda panel detected, skipping disguised website"
     else
-        nginxBlog 10
+        caddyBlog 10
     fi
-    updateRedirectNginxConf
+    updateRedirectCaddyConf
 
     handleXray stop
     sleep 2
     handleXray start
 
-    handleNginx start || return 1
+    handleCaddy start || return 1
     # 生成账号
     checkGFWStatue 11
     showAccounts 12
@@ -11627,12 +11534,12 @@ singBoxInstall() {
         customPortFunction || return 1
     else
         # 申请tls
-        initTLSNginxConfig 3 || return 1
+        initTLSCaddyConfig 3 || return 1
         handleXray stop
         installTLS 4 || return 1
     fi
 
-    handleNginx stop || return 1
+    handleCaddy stop || return 1
 
     removeCoreService xray || return 1
     installSingBox 5 || return 1
@@ -11644,8 +11551,8 @@ singBoxInstall() {
 
     handleSingBox stop
     handleSingBox start
-    handleNginx stop || return 1
-    handleNginx start || return 1
+    handleCaddy stop || return 1
+    handleCaddy start || return 1
     # 生成账号
     showAccounts 9
 }
@@ -11722,34 +11629,27 @@ manageAccount() {
     fi
 }
 
-# 安装订阅
+# Install subscription
 installSubscribe() {
-    readNginxSubscribe
-    local nginxSubscribeListen=
-    local nginxSubscribeSSL=
-    local serverName=
-    local SSLType=
-    local listenIPv6=
+    readCaddySubscribe
     if [[ -z "${subscribePort}" ]]; then
-
-        nginxVersion=$(nginx -v 2>&1)
-
-        if echo "${nginxVersion}" | grep -q "not found" || [[ -z "${nginxVersion}" ]]; then
-            echoContent yellow " Not detected: nginx, Subscription service is unavailable \n"
-            read -r -p " Install [y/n]?" installNginxStatus
-            if [[ "${installNginxStatus}" == "y" ]]; then
-                installNginxTools || return 1
+        if ! command -v caddy >/dev/null 2>&1; then
+            echoContent yellow " Not detected: Caddy, Subscription service is unavailable \n"
+            read -r -p " Install [y/n]?" installCaddyStatus
+            if [[ "${installCaddyStatus}" == "y" ]]; then
+                installCaddyTools || return 1
             else
-                echoContent red " ---> Cancel installation nginx\n"
+                echoContent red " ---> Cancel installation Caddy\n"
                 exit 0
             fi
         fi
+        ensureCaddyConfig
         echoContent yellow " Configure subscriptions , Enter the subscription port \n"
 
         mapfile -t result < <(initSingBoxPort "${subscribePort}")
         echo
         echoContent yellow " ---> Configure the subscription cover website \n"
-        nginxBlog
+        caddyBlog
         echo
         local httpSubscribeStatus=
 
@@ -11758,15 +11658,29 @@ installSubscribe() {
         fi
 
         if [[ "${httpSubscribeStatus}" == "true" ]]; then
-
             echoContent yellow " Not found: tls certificate , Using an unencrypted subscription , Your ISP may intercept it , Be aware of the risks ."
             echo
-            read -r -p " Use http subscription [y/n]?" addNginxSubscribeStatus
+            read -r -p " Use http subscription [y/n]?" addCaddySubscribeStatus
             echo
-            if [[ "${addNginxSubscribeStatus}" != "y" ]]; then
+            if [[ "${addCaddySubscribeStatus}" != "y" ]]; then
                 echoContent yellow " ---> Exit installation "
                 exit
             fi
+            cat <<EOF >"${caddyConfigPath}subscribe.caddy"
+http://:${result[-1]} {
+	@subscribe path_regexp sub ^/s/(clashMeta|default|clashMetaProfiles|sing-box|sing-box_profiles)/(.*)$
+	handle @subscribe {
+		header Content-Type "text/plain; charset=utf-8"
+		uri strip_prefix /s
+		root * /etc/v2ray-agent/subscribe
+		file_server
+	}
+	handle {
+		root * ${caddyStaticPath}
+		file_server
+	}
+}
+EOF
         else
             local subscribeServerName=
             if [[ -n "${currentHost}" ]]; then
@@ -11775,75 +11689,42 @@ installSubscribe() {
                 subscribeServerName="${domain}"
             fi
 
-            SSLType="ssl"
-            serverName="server_name ${subscribeServerName};"
-            nginxSubscribeSSL="ssl_certificate /etc/v2ray-agent/tls/${subscribeServerName}.crt;ssl_certificate_key /etc/v2ray-agent/tls/${subscribeServerName}.key;"
-        fi
-        if [[ -n "$(curl --connect-timeout 2 -s -6 http://www.cloudflare.com/cdn-cgi/trace | grep "ip" | cut -d "=" -f 2)" ]]; then
-            listenIPv6="listen [::]:${result[-1]} ${SSLType};"
-        fi
-        if echo "${nginxVersion}" | grep -q "1.25" && [[ $(echo "${nginxVersion}" | awk -F "[.]" '{print $3}') -gt 0 ]] || [[ $(echo "${nginxVersion}" | awk -F "[.]" '{print $2}') -gt 25 ]]; then
-            nginxSubscribeListen="listen ${result[-1]} ${SSLType} so_keepalive=on;http2 on;${listenIPv6}"
-        else
-            nginxSubscribeListen="listen ${result[-1]} ${SSLType} so_keepalive=on;${listenIPv6}"
-        fi
-
-        cat <<EOF >${nginxConfigPath}subscribe.conf
-server {
-    ${nginxSubscribeListen}
-    ${serverName}
-    ${nginxSubscribeSSL}
-    ssl_protocols              TLSv1.2 TLSv1.3;
-    ssl_ciphers                TLS13_AES_128_GCM_SHA256:TLS13_AES_256_GCM_SHA384:TLS13_CHACHA20_POLY1305_SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305;
-    ssl_prefer_server_ciphers  on;
-
-    resolver                   1.1.1.1 valid=60s;
-    resolver_timeout           2s;
-    client_max_body_size 100m;
-    root ${nginxStaticPath};
-    location ~ ^/s/(clashMeta|default|clashMetaProfiles|sing-box|sing-box_profiles)/(.*) {
-        default_type 'text/plain; charset=utf-8';
-        alias /etc/v2ray-agent/subscribe/\$1/\$2;
-    }
-    location / {
-    }
+            cat <<EOF >"${caddyConfigPath}subscribe.caddy"
+https://${subscribeServerName}:${result[-1]} {
+	tls /etc/v2ray-agent/tls/${subscribeServerName}.crt /etc/v2ray-agent/tls/${subscribeServerName}.key {
+		protocols tls1.2 tls1.3
+	}
+	@subscribe path_regexp sub ^/s/(clashMeta|default|clashMetaProfiles|sing-box|sing-box_profiles)/(.*)$
+	handle @subscribe {
+		header Content-Type "text/plain; charset=utf-8"
+		uri strip_prefix /s
+		root * /etc/v2ray-agent/subscribe
+		file_server
+	}
+	handle {
+		root * ${caddyStaticPath}
+		file_server
+	}
 }
 EOF
-        bootStartup nginx
-        handleNginx stop
-        handleNginx start
+        fi
+        bootStartup caddy
+        handleCaddy stop
+        handleCaddy start
     fi
-    if ! isNginxRunning; then
-        handleNginx start
+    if ! isCaddyRunning; then
+        handleCaddy start
     fi
 }
-# 卸载订阅
+# Uninstall subscription
 unInstallSubscribe() {
-    local subscribeConfig="${nginxConfigPath}subscribe.conf"
+    local subscribeConfig="${caddyConfigPath}subscribe.caddy"
     local resetRealityTarget=false
     # Read the listener before deleting it; cached subscription values may be stale.
     if [[ -f "${subscribeConfig}" && -n "${realityServerName}" && -n "${realityDomainPort}" ]]; then
-        if awk -v host="${realityServerName}" -v targetPort="${realityDomainPort}" '
-            { sub(/#.*/, ""); config = config " " $0 }
-            END {
-                count = split(config, directives, ";")
-                for (d = 1; d <= count; d++) {
-                    n = split(directives[d], fields, /[[:space:]]+/)
-                    for (i = 1; i <= n; i++) {
-                        if (fields[i] == "server_name") {
-                            for (j = i + 1; j <= n; j++)
-                                if (fields[j] == host) matchedHost = 1
-                        }
-                        if (fields[i] == "listen") {
-                            port = fields[i + 1]
-                            sub(/^.*:/, "", port)
-                            for (j = i + 2; j <= n; j++)
-                                if (fields[j] == "ssl" && port == targetPort) matchedPort = 1
-                        }
-                    }
-                }
-                exit !(matchedHost && matchedPort)
-            }
+        if awk -v target="https://${realityServerName}:${realityDomainPort}" '
+            /^https?:\/\// { if ($1 == target) { found = 1; exit } }
+            END { exit !found }
         ' "${subscribeConfig}"; then
             resetRealityTarget=true
         fi
@@ -11859,7 +11740,6 @@ unInstallSubscribe() {
     fi
     return 0
 }
-
 #Add subscription
 addSubscribeMenu() {
     echoContent skyBlue "\n====================== Add other machine subscriptions==================== ==="
@@ -12374,11 +12254,11 @@ viewSubscriptionByUser() {
     local users
     users=$(collectAccountUsers) || return 1
     selectAccountUser "${users}" || return 0
-    readNginxSubscribe
+    readCaddySubscribe
     if [[ -z "${subscribePort}" || ! -f /etc/v2ray-agent/subscribe_local/subscribeSalt ]]; then
         echoContent yellow " ---> Subscription service is not initialized. Generating/updating subscriptions now."
         subscribe || return 1
-        readNginxSubscribe
+        readCaddySubscribe
     fi
     local subscribeSalt emailMd5 currentDomain publishDir
     subscribeSalt=$(cat /etc/v2ray-agent/subscribe_local/subscribeSalt) || return 1
@@ -12407,7 +12287,7 @@ subscribe() (
     fi
     installSubscribe || return 1
 
-    readNginxSubscribe
+    readCaddySubscribe
     local publishedDir=/etc/v2ray-agent/subscribe
     local subscribePublishPath publishBackup saltPath saltBackup saltTemp status hadPublished=false hadSalt=false publishStarted=false
     subscribePublishPath=$(mktemp -d "${publishedDir}.new.XXXXXX") || return 1
@@ -12518,9 +12398,9 @@ subscribe() (
 
                     echoContent skyBlue " ---> Download sing-box generic configuration file "
                     if [[ "${release}" == "alpine" ]]; then
-                        wget -O "${subscribePublishPath}/sing-box/${emailMd5}_download" -q "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/documents/sing-box.json" || return 1
+                        wget -O "${subscribePublishPath}/sing-box/${emailMd5}_download" -q "https://raw.githubusercontent.com/tobby888/v2ray-agent/master/documents/sing-box.json" || return 1
                     else
-                        wget -O "${subscribePublishPath}/sing-box/${emailMd5}_download" -q "${wgetShowProgressStatus}" "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/documents/sing-box.json" || return 1
+                        wget -O "${subscribePublishPath}/sing-box/${emailMd5}_download" -q "${wgetShowProgressStatus}" "https://raw.githubusercontent.com/tobby888/v2ray-agent/master/documents/sing-box.json" || return 1
                     fi
 
                     jq --slurpfile nodes "/etc/v2ray-agent/subscribe_local/sing-box/${email}" '
@@ -12582,9 +12462,9 @@ updateRemoteSubscribe() {
         fi
         local clashMetaProxies=
 
-        clashMetaProxies=$(curl -s "${subscribeType}://${remoteUrl}/s/clashMeta/${emailMD5}" | sed '/proxies:/d' | sed "s/\"${email}/\"${email}_${serverAlias}/g")
+        clashMetaProxies=$(curl -fs "${subscribeType}://${remoteUrl}/s/clashMeta/${emailMD5}" | sed '/proxies:/d' | sed "s/\"${email}/\"${email}_${serverAlias}/g")
 
-        if ! echo "${clashMetaProxies}" | grep -q "nginx" && [[ -n "${clashMetaProxies}" ]]; then
+        if ! echo "${clashMetaProxies}" | grep -qiE "nginx|<html" && [[ -n "${clashMetaProxies}" ]]; then
             echo "${clashMetaProxies}" >>"${publishPath}/clashMeta/${emailMD5}"
             echoContent green " ---> clashMeta subscription ${remoteUrl}:${email} updated successfully "
         else
@@ -12592,9 +12472,9 @@ updateRemoteSubscribe() {
         fi
 
         local default=
-        default=$(curl -s "${subscribeType}://${remoteUrl}/s/default/${emailMD5}")
+        default=$(curl -fs "${subscribeType}://${remoteUrl}/s/default/${emailMD5}")
 
-        if ! echo "${default}" | grep -q "nginx" && [[ -n "${default}" ]]; then
+        if ! echo "${default}" | grep -qiE "nginx|<html" && [[ -n "${default}" ]]; then
             default=$(echo "${default}" | base64 -d | sed "s/#${email}/#${email}_${serverAlias}/g")
             echo "${default}" >>"${publishPath}/default/${emailMD5}"
 
@@ -12604,9 +12484,9 @@ updateRemoteSubscribe() {
         fi
 
         local singBoxSubscribe=
-        singBoxSubscribe=$(curl -s "${subscribeType}://${remoteUrl}/s/sing-box_profiles/${emailMD5}")
+        singBoxSubscribe=$(curl -fs "${subscribeType}://${remoteUrl}/s/sing-box_profiles/${emailMD5}")
 
-        if ! echo "${singBoxSubscribe}" | grep -q "nginx" && [[ -n "${singBoxSubscribe}" ]]; then
+        if ! echo "${singBoxSubscribe}" | grep -qiE "nginx|<html" && [[ -n "${singBoxSubscribe}" ]]; then
             singBoxSubscribe=${singBoxSubscribe//tag\": \"${email}/tag\": \"${email}_${serverAlias}}
             singBoxSubscribe=$(jq ". +=${singBoxSubscribe}" "/etc/v2ray-agent/subscribe_local/sing-box/${email}")
             echo "${singBoxSubscribe}" | jq . >"/etc/v2ray-agent/subscribe_local/sing-box/${email}"
@@ -12789,7 +12669,7 @@ initRealityClientServersName() {
                     if [[ -z "${subscribePort}" ]]; then
                         echo
                         installSubscribe
-                        readNginxSubscribe
+                        readCaddySubscribe
                         realityDomainPort="${subscribePort}"
                     else
                         realityDomainPort="${subscribePort}"
@@ -12799,7 +12679,7 @@ initRealityClientServersName() {
                     if [[ -z "${subscribePort}" ]]; then
                         echo
                         installSubscribe
-                        readNginxSubscribe
+                        readCaddySubscribe
                         realityDomainPort="${subscribePort}"
                     else
                         realityDomainPort="${subscribePort}"
@@ -13166,7 +13046,7 @@ menu() {
     echoContent red "\n=============================================================="
     echoContent green "Author: mack-a"
     echoContent green " Current version: v3.5.45"
-    echoContent green "Github：https://github.com/mack-a/v2ray-agent"
+    echoContent green "Github：https://github.com/tobby888/v2ray-agent"
     echoContent green "Description: 8-in-1 coexistence script\c"
     showInstallStatus
     checkWgetShowProgress
@@ -13234,7 +13114,7 @@ menu() {
         manageAccount 1
         ;;
     8)
-        updateNginxBlog 1
+        updateCaddyBlog 1
         ;;
     9)
         renewalTLS 1

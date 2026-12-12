@@ -15,6 +15,7 @@ An installation and management script for Xray-core and sing-box, with regular h
 
 *   **Multi-core Support:** Supports Xray-core and sing-box, either separately or in combination.
 *   **Multi-protocol Support:** Supports VLESS (TLS, Reality, XHTTP), VMess, Trojan, Hysteria2, Tuic, NaiveProxy, AnyTLS, and standalone SOCKS5 inbound.
+*   **Reverse Proxy & Camouflage:** Uses Caddy instead of Nginx for local fallback, subscription hosting, and reverse proxy routing.
 *   **TLS and Reality:** TLS protocols can use acme.sh for automatic certificate issuance and renewal; Reality supports deployment without a domain.
 *   **Easy Management:** Provides menus for users, configurations, core versions, logs, and certificates, with QR codes and client node output.
 *   **Subscription Support:** Generates and manages subscription links, including remote subscription configuration.
@@ -33,7 +34,7 @@ An installation and management script for Xray-core and sing-box, with regular h
 ### Installation
 
 ```
-wget -P /root -N --no-check-certificate "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/install.sh" && chmod 700 /root/install.sh && /root/install.sh
+wget -P /root -N --no-check-certificate "https://raw.githubusercontent.com/tobby888/v2ray-agent/master/install.sh" && chmod 700 /root/install.sh && /root/install.sh
 ```
 
 ### Usage
@@ -47,13 +48,14 @@ vasma
 ### Docker Reality
 
 ```
-wget -P /root -N --no-check-certificate "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/shell/docker_reality_en.sh" && chmod 700 /root/docker_reality_en.sh && /root/docker_reality_en.sh
+wget -P /root -N --no-check-certificate "https://raw.githubusercontent.com/tobby888/v2ray-agent/master/shell/docker_reality_en.sh" && chmod 700 /root/docker_reality_en.sh && /root/docker_reality_en.sh
 ```
 
 The Docker launcher supports Reality Vision, Reality XHTTP, or both modes. After installation, run `vasmad` to reopen its menu. See the [Docker Reality guide](https://www.v2ray-agent.com/archives/019e1b57-92b3-70ab-8919-cdf8c0bb4fe9).
 
 ## Documentation and Guides
 
+*   [Caddy Reverse Proxy Example](../caddy_proxy.md)
 *   [From Beginner to Master with the 8-in-1 Script](https://www.v2ray-agent.com/archives/1710141233)
 *   [Quick Script Setup Tutorial](https://www.v2ray-agent.com/archives/1682491479771)
 *   [Script Usage Precautions](https://www.v2ray-agent.com/archives/1679931532764)
@@ -68,7 +70,7 @@ The Docker launcher supports Reality Vision, Reality XHTTP, or both modes. After
 
 *   **Telegram:** [Channel](https://t.me/v2rayAgentChannel) | [Group](https://t.me/technologyshare)
 *   **Website:** [Official](https://www.v2ray-agent.com/) | [Backup](https://www.592083.xyz/)
-*   **Feedback:** [Submit an issue](https://github.com/mack-a/v2ray-agent/issues)
+*   **Feedback:** [Submit an issue](https://github.com/tobby888/v2ray-agent/issues)
 *   **X:** [Link](https://x.com/v2rayagent)
 
 ## Donation
