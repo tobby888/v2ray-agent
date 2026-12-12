@@ -1853,34 +1853,113 @@ checkPortOpen() {
             echoContent red " ---> Failed to stop Caddy, aborting port check"
             return 1
         fi
-        ensureCaddyConfig
-        # Initialize caddy configuration
-        cat <<EOF >"${caddyConfigPath}checkPortOpen.caddy"
-http://${domain}:${port} {
-	handle /checkPort {
-		respond "fjkvymb6len" 200
-	}
-	handle /ip {
-		header Content-Type text/plain
-		@xff header X-Forwarded-For *
-		respond @xff "{http.request.header.X-Forwarded-For}, {http.request.remote.host}" 200
-		respond "{http.request.remote.host}" 200
-	}
+        rm -f "${caddyConfigPath}checkPortOpen.caddy"
+        local checkPortConfig="/tmp/v2ray-agent-checkPortOpen.json"
+        # Use native Caddy JSON config for plain HTTP on any port (including 443/80) to avoid Caddyfile scheme/port convention errors
+        cat <<EOF >"${checkPortConfig}"
+{
+  "admin": {
+    "disabled": true
+  },
+  "apps": {
+    "http": {
+      "servers": {
+        "checkPortOpen": {
+          "listen": [":${port}"],
+          "automatic_https": {
+            "disable": true
+          },
+          "routes": [
+            {
+              "match": [
+                {
+                  "host": ["${domain}"],
+                  "path": ["/checkPort"]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "status_code": 200,
+                  "body": "fjkvymb6len"
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "match": [
+                {
+                  "host": ["${domain}"],
+                  "path": ["/ip"],
+                  "header": {
+                    "X-Forwarded-For": ["*"]
+                  }
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "status_code": 200,
+                  "headers": {
+                    "Content-Type": ["text/plain"]
+                  },
+                  "body": "{http.request.header.X-Forwarded-For}, {http.request.remote.host}"
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "match": [
+                {
+                  "host": ["${domain}"],
+                  "path": ["/ip"]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "status_code": 200,
+                  "headers": {
+                    "Content-Type": ["text/plain"]
+                  },
+                  "body": "{http.request.remote.host}"
+                }
+              ],
+              "terminal": true
+            }
+          ]
+        }
+      }
+    }
+  }
 }
 EOF
-        if ! handleCaddy start; then
-            rm -f "${caddyConfigPath}checkPortOpen.caddy"
+        local caddyCheckPid=
+        caddy run --config "${checkPortConfig}" >/etc/v2ray-agent/caddy_error.log 2>&1 &
+        caddyCheckPid=$!
+        local waitCount=0
+        while ((waitCount < 25)); do
+            if ! kill -0 "${caddyCheckPid}" >/dev/null 2>&1; then
+                break
+            fi
+            if lsof -i "tcp:${port}" 2>/dev/null | grep -q LISTEN; then
+                break
+            fi
+            sleep 0.2
+            waitCount=$((waitCount + 1))
+        done
+        if ! kill -0 "${caddyCheckPid}" >/dev/null 2>&1; then
+            rm -f "${checkPortConfig}"
             echoContent red " ---> Caddy failed to start, cannot check port; check service logs and port usage"
+            cat /etc/v2ray-agent/caddy_error.log
             return 1
         fi
         # Check domain + port open status
         checkPortOpenResult=$(curl -s -m 10 "http://${domain}:${port}/checkPort")
         localIP=$(curl -s -m 10 "http://${domain}:${port}/ip")
-        rm -f "${caddyConfigPath}checkPortOpen.caddy"
-        if ! handleCaddy stop; then
-            echoContent red " ---> Failed to stop the port-check service, aborting port check"
-            return 1
-        fi
+        kill "${caddyCheckPid}" >/dev/null 2>&1 || true
+        wait "${caddyCheckPid}" >/dev/null 2>&1 || true
+        rm -f "${checkPortConfig}"
         if [[ "${checkPortOpenResult}" == "fjkvymb6len" ]]; then
             echoContent green " ---> Detected that ${port} port is open"
         else
