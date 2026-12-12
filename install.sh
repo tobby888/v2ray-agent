@@ -1859,34 +1859,113 @@ checkPortOpen() {
             echoContent red " ---> 无法停止Caddy，退出端口检测"
             return 1
         fi
-        ensureCaddyConfig
-        # 初始化caddy配置
-        cat <<EOF >"${caddyConfigPath}checkPortOpen.caddy"
-http://${domain}:${port} {
-	handle /checkPort {
-		respond "fjkvymb6len" 200
-	}
-	handle /ip {
-		header Content-Type text/plain
-		@xff header X-Forwarded-For *
-		respond @xff "{http.request.header.X-Forwarded-For}, {http.request.remote.host}" 200
-		respond "{http.request.remote.host}" 200
-	}
+        rm -f "${caddyConfigPath}checkPortOpen.caddy"
+        local checkPortConfig="/tmp/v2ray-agent-checkPortOpen.json"
+        # 使用 Caddy 原生 JSON 配置监听纯 HTTP（支持 443/80 及任意自定义端口，避免 Caddyfile 协议与端口约定冲突）
+        cat <<EOF >"${checkPortConfig}"
+{
+  "admin": {
+    "disabled": true
+  },
+  "apps": {
+    "http": {
+      "servers": {
+        "checkPortOpen": {
+          "listen": [":${port}"],
+          "automatic_https": {
+            "disable": true
+          },
+          "routes": [
+            {
+              "match": [
+                {
+                  "host": ["${domain}"],
+                  "path": ["/checkPort"]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "status_code": 200,
+                  "body": "fjkvymb6len"
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "match": [
+                {
+                  "host": ["${domain}"],
+                  "path": ["/ip"],
+                  "header": {
+                    "X-Forwarded-For": ["*"]
+                  }
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "status_code": 200,
+                  "headers": {
+                    "Content-Type": ["text/plain"]
+                  },
+                  "body": "{http.request.header.X-Forwarded-For}, {http.request.remote.host}"
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "match": [
+                {
+                  "host": ["${domain}"],
+                  "path": ["/ip"]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "status_code": 200,
+                  "headers": {
+                    "Content-Type": ["text/plain"]
+                  },
+                  "body": "{http.request.remote.host}"
+                }
+              ],
+              "terminal": true
+            }
+          ]
+        }
+      }
+    }
+  }
 }
 EOF
-        if ! handleCaddy start; then
-            rm -f "${caddyConfigPath}checkPortOpen.caddy"
+        local caddyCheckPid=
+        caddy run --config "${checkPortConfig}" >/etc/v2ray-agent/caddy_error.log 2>&1 &
+        caddyCheckPid=$!
+        local waitCount=0
+        while ((waitCount < 25)); do
+            if ! kill -0 "${caddyCheckPid}" >/dev/null 2>&1; then
+                break
+            fi
+            if lsof -i "tcp:${port}" 2>/dev/null | grep -q LISTEN; then
+                break
+            fi
+            sleep 0.2
+            waitCount=$((waitCount + 1))
+        done
+        if ! kill -0 "${caddyCheckPid}" >/dev/null 2>&1; then
+            rm -f "${checkPortConfig}"
             echoContent red " ---> Caddy启动失败，无法检测端口，请检查服务日志及端口占用"
+            cat /etc/v2ray-agent/caddy_error.log
             return 1
         fi
         # 检查域名+端口的开放
         checkPortOpenResult=$(curl -s -m 10 "http://${domain}:${port}/checkPort")
         localIP=$(curl -s -m 10 "http://${domain}:${port}/ip")
-        rm -f "${caddyConfigPath}checkPortOpen.caddy"
-        if ! handleCaddy stop; then
-            echoContent red " ---> 无法停止端口检测服务，退出安装"
-            return 1
-        fi
+        kill "${caddyCheckPid}" >/dev/null 2>&1 || true
+        wait "${caddyCheckPid}" >/dev/null 2>&1 || true
+        rm -f "${checkPortConfig}"
         if [[ "${checkPortOpenResult}" == "fjkvymb6len" ]]; then
             echoContent green " ---> 检测到${port}端口已开放"
         else
